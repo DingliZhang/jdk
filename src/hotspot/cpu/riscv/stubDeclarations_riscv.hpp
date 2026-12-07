@@ -55,7 +55,7 @@
                                        do_arch_entry,                   \
                                        do_arch_entry_init,              \
                                        do_arch_entry_array)             \
-  do_arch_blob(compiler, 45000)                                         \
+  do_arch_blob(compiler, 51000)                                         \
   do_stub(compiler, compare_long_string_LL)                             \
   do_arch_entry(riscv, compiler, compare_long_string_LL,                \
                 compare_long_string_LL, compare_long_string_LL)         \

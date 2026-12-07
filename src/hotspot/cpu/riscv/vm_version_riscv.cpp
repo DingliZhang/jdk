@@ -423,6 +423,10 @@ void VM_Version::c2_initialize() {
     }
   }
 
+  if (FLAG_IS_DEFAULT(UseIntPolyP384Intrinsics)) {
+    FLAG_SET_DEFAULT(UseIntPolyP384Intrinsics, true);
+  }
+
   if (FLAG_IS_DEFAULT(UseMulAddIntrinsic)) {
     FLAG_SET_DEFAULT(UseMulAddIntrinsic, true);
   }

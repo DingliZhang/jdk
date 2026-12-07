@@ -7826,6 +7826,107 @@ static const int64_t right_3_bits = right_n_bits(3);
     __ add(U_2, U_2, tmp2);
   }
 
+  // IntegerPolynomialP384 uses seven signed radix-2^55 limbs. All decisions
+  // below are made when generating the stub, independently of the field values.
+  address generate_intpoly_P384(bool square) {
+    constexpr int limbs = 7;
+    constexpr int limb_bits = 55;
+    StubId stub_id = square ? StubId::stubgen_intpoly_square_P384_id
+                            : StubId::stubgen_intpoly_mult_P384_id;
+    address start = load_archive_data(stub_id);
+    if (start != nullptr) {
+      return start;
+    }
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, stub_id);
+    start = __ pc();
+    __ enter();
+
+    const Register a = c_rarg0, b = square ? c_rarg0 : c_rarg1;
+    const Register result = square ? c_rarg1 : c_rarg2;
+    const Register col[2 * limbs] = { x13, x14, x15, x16, x17, x28, x29,
+                                      x30, x31, x9, x18, x19, x20, x21 };
+    const Register left = t0, right = t1, lo = t2, hi = x22, mask = x24;
+    const RegSet saved = RegSet::of(x9, x24) + RegSet::range(x18, x22);
+    __ push_reg(saved, sp);
+    __ mv(mask, (1LL << limb_bits) - 1);
+    for (Register c : col) {
+      __ mv(c, zr);
+    }
+    for (int i = 0; i < limbs; i++) {
+      __ ld(right, Address(b, i * wordSize));
+      for (int j = square ? i : 0; j < limbs; j++) {
+        Register factor = right;
+        if (!square || i != j) {
+          __ ld(left, Address(a, j * wordSize));
+          factor = left;
+        }
+        // Split the signed 128-bit product into digits at bit 55.
+        __ mulh(hi, factor, right);
+        __ mul(lo, factor, right);
+        __ srli(left, lo, limb_bits);
+        __ slli(hi, hi, BitsPerLong - limb_bits);
+        __ orr(hi, hi, left);
+        __ andr(lo, lo, mask);
+        int shift = square && i != j ? 1 : 0;
+        __ shift_left_add(col[i + j], lo, col[i + j], shift, left);
+        __ shift_left_add(col[i + j + 1], hi, col[i + j + 1], shift, left);
+      }
+    }
+
+    // 2^385 = 2^129 + 2^97 - 2^33 + 2 (mod p). Split each shifted
+    // contribution across two adjacent radix-2^55 digits.
+    auto fold = [&](int base, Register value) {
+      auto fold_pair = [&](int offset, int shift, bool subtract) {
+        __ slli(left, value, shift);
+        __ andr(left, left, mask);
+        __ srai(hi, value, limb_bits - shift);
+        if (subtract) {
+          __ sub(col[base + offset], col[base + offset], left);
+          __ sub(col[base + offset + 1], col[base + offset + 1], hi);
+        } else {
+          __ add(col[base + offset], col[base + offset], left);
+          __ add(col[base + offset + 1], col[base + offset + 1], hi);
+        }
+      };
+      fold_pair(2, 19, false);
+      fold_pair(1, 42, false);
+      fold_pair(0, 33, true);
+      fold_pair(0, 1, false);
+    };
+    for (int i = 2 * limbs - 1; i >= limbs; i--) {
+      fold(i - limbs, col[i]);
+    }
+
+    // Balance the low limbs as in IntegerPolynomialP384::carryReduce.
+    const Register rounding = right, carry = lo;
+    __ mv(rounding, 1LL << (limb_bits - 1));
+    auto carry_limb = [&](int i) {
+      __ add(carry, col[i], rounding);
+      __ srai(carry, carry, limb_bits);
+      __ slli(left, carry, limb_bits);
+      __ sub(col[i], col[i], left);
+      if (i < limbs - 1) {
+        __ add(col[i + 1], col[i + 1], carry);
+      }
+    };
+    carry_limb(limbs - 2);
+    carry_limb(limbs - 1);
+    fold(0, carry);
+    for (int i = 0; i < limbs - 1; i++) {
+      carry_limb(i);
+    }
+    // The result may alias either input.
+    for (int i = 0; i < limbs; i++) {
+      __ sd(col[i], Address(result, i * wordSize));
+    }
+    __ pop_reg(saved, sp);
+    __ leave();
+    __ ret();
+    store_archive_data(stub_id, start, __ pc());
+    return start;
+  }
+
   // Poly1305, RFC 7539
   // void com.sun.crypto.provider.Poly1305.processMultipleBlocks(byte[] input, int offset, int length, long[] aLimbs, long[] rLimbs)
 
@@ -8282,6 +8383,11 @@ static const int64_t right_3_bits = right_n_bits(3);
 
     if (UseAESCTRIntrinsics && UseGHASHIntrinsics) {
       StubRoutines::_galoisCounterMode_AESCrypt = generate_galoisCounterMode_AESCrypt();
+    }
+
+    if (UseIntPolyP384Intrinsics) {
+      StubRoutines::_intpoly_mult_P384 = generate_intpoly_P384(false);
+      StubRoutines::_intpoly_square_P384 = generate_intpoly_P384(true);
     }
 
     if (UsePoly1305Intrinsics) {
