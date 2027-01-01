@@ -7757,6 +7757,34 @@ class StubGenerator: public StubCodeGenerator {
 
 #ifdef COMPILER2
 
+  // c_rarg0, c_rarg1, c_rarg2 = inputs (float16)
+  // c_rarg0 = result (float16)
+  address generate_fma16() {
+    StubId stub_id = StubId::stubgen_fma16_id;
+    int entry_count = StubInfo::entry_count(stub_id);
+    assert(entry_count == 1, "sanity check");
+    address start = load_archive_data(stub_id);
+    if (start != nullptr) {
+      return start;
+    }
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, stub_id);
+    address entry = __ pc();
+    BLOCK_COMMENT("fma16:");
+
+    __ fmv_h_x(f10, c_rarg0);
+    __ fmv_h_x(f11, c_rarg1);
+    __ fmv_h_x(f12, c_rarg2);
+    __ fmadd_h(f10, f10, f11, f12);
+    __ fmv_x_h(c_rarg0, f10);
+    __ ret();
+
+    // record the stub entry and end
+    store_archive_data(stub_id, entry, __ pc());
+
+    return entry;
+  }
+
 static const int64_t right_2_bits = right_n_bits(2);
 static const int64_t right_3_bits = right_n_bits(3);
 
@@ -8330,6 +8358,10 @@ static const int64_t right_3_bits = right_n_bits(3);
 
     if (UseAdler32Intrinsics) {
       StubRoutines::_updateBytesAdler32 = generate_updateBytesAdler32();
+    }
+
+    if (UseFMA && UseZfh) {
+      StubRoutines::_fma16 = generate_fma16();
     }
 
     generate_compare_long_strings();
